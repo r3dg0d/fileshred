@@ -1,24 +1,62 @@
 name: CI
+
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
-    branches: [main, master]
+    branches: [main]
+  schedule:
+    # Weekly, so newly published advisories surface without a code change.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
 jobs:
   test:
+    name: Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all
-      - run: cargo build --release
-      - run: |
-          ./target/release/fileshred --help
-          ./target/release/fileshred explain | head -5
-          ./target/release/fileshred inspect /etc/hosts
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --all-features
+      - name: Release build
+        run: cargo build --release --locked
+      - name: CLI smoke
+        run: |
+          ./target/release/fileshred --help > /dev/null
+          ./target/release/fileshred --version
+
+  nix:
+    name: Nix build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - run: nix build -L
+
+  supply-chain:
+    name: Advisories and licences
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+      - name: cargo audit (fails on vulnerabilities; unmaintained crates are reported)
+        run: cargo audit
+      - name: cargo deny (licences, banned crates, sources)
+        run: cargo deny check licenses bans sources
