@@ -72,6 +72,10 @@ fn errno() -> std::io::Error {
 pub struct Target {
     dir: OwnedFd,
     name: CString,
+    /// O_PATH handle on the file itself. Holding it keeps the inode
+    /// allocated, so its number cannot be reused by a replacement file while
+    /// the identity checks rely on it.
+    _pin: OwnedFd,
     pub ident: Identity,
 }
 
@@ -117,18 +121,18 @@ impl Target {
         }
         let dir = unsafe { OwnedFd::from_raw_fd(dfd) };
         let name = cstr(name)?;
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe {
-            libc::fstatat(
+        let pfd = unsafe {
+            libc::openat(
                 dir.as_raw_fd(),
                 name.as_ptr(),
-                &mut st,
-                libc::AT_SYMLINK_NOFOLLOW,
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
-        } != 0
-        {
-            return Err(errno()).with_context(|| format!("stat {}", path.display()));
+        };
+        if pfd < 0 {
+            return Err(errno()).with_context(|| format!("open {}", path.display()));
         }
+        let pin = unsafe { OwnedFd::from_raw_fd(pfd) };
+        let st = fstat(pin.as_raw_fd())?;
         match st.st_mode & libc::S_IFMT {
             libc::S_IFREG => {}
             libc::S_IFLNK => bail!(
@@ -141,6 +145,7 @@ impl Target {
         Ok(Self {
             dir,
             name,
+            _pin: pin,
             ident: ident_of(&st),
         })
     }
