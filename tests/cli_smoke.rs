@@ -70,3 +70,73 @@ fn refuse_without_ack_on_uncertain() {
         .unwrap();
     assert_eq!(o.status.code(), Some(5));
 }
+
+fn run(args: &[&str], path: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_fileshred"))
+        .args(args)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn non_interactive_delete_requires_yes_and_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("f.txt");
+    std::fs::write(&f, b"data").unwrap();
+    let o = run(&["delete", "--i-understand"], &f);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not confirmed"));
+    assert!(f.exists());
+    let o = run(&["delete", "--i-understand", "--yes"], &f);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!f.exists());
+}
+
+#[test]
+fn symlink_requires_unlink_only_and_target_survives() {
+    let d = tempfile::tempdir().unwrap();
+    let target = d.path().join("t.txt");
+    std::fs::write(&target, b"keep").unwrap();
+    let link = d.path().join("l");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_eq!(
+        run(&["delete", "--force", "--yes"], &link).status.code(),
+        Some(3)
+    );
+    assert!(run(&["--json", "delete", "--unlink-only", "--yes"], &link)
+        .status
+        .success());
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+}
+
+#[test]
+fn forced_overwrite_reports_status_separately() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("f.bin");
+    std::fs::write(&f, vec![7u8; 10_000]).unwrap();
+    let out = run(&["--json", "delete", "--force", "--yes", "-n", "1"], &f);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["result"]["overwrite"]["status"], "completed");
+    assert_eq!(v["result"]["unlinked"], true);
+    assert_eq!(v["guaranteed_physical_erasure"], false);
+    assert!(!f.exists());
+}
+
+#[test]
+fn directories_are_never_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("inner"), b"x").unwrap();
+    assert_eq!(
+        run(&["delete", "--force", "--yes"], d.path()).status.code(),
+        Some(3)
+    );
+    assert!(d.path().join("inner").exists());
+}

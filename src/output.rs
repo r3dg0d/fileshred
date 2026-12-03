@@ -20,14 +20,14 @@ pub fn print_json<T: Serialize>(opts: OutputOpts, value: &T) -> anyhow::Result<(
     Ok(())
 }
 
-pub fn human(opts: OutputOpts, msg: &str) {
-    if !opts.quiet && !opts.json {
-        println!("{msg}");
-    }
-}
-
 pub fn warn(opts: OutputOpts, msg: &str) {
     if !opts.quiet {
         eprintln!("WARNING: {msg}");
+    }
+}
+
+pub fn human_verbose(opts: OutputOpts, msg: &str) {
+    if opts.verbose && !opts.quiet && !opts.json {
+        eprintln!("{msg}");
     }
 }

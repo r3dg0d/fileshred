@@ -10,6 +10,15 @@ pub struct PathInspection {
     pub exists: bool,
     pub is_file: bool,
     pub is_dir: bool,
+    /// The path itself is a symlink (never followed by delete).
+    #[serde(default)]
+    pub is_symlink: bool,
+    /// Number of hard links to the file (overwrite affects all of them).
+    #[serde(default)]
+    pub hard_links: Option<u64>,
+    /// Allocated bytes are fewer than the logical size (holes).
+    #[serde(default)]
+    pub sparse: Option<bool>,
     pub size_bytes: Option<u64>,
     pub filesystem_type: Option<String>,
     pub mount_point: Option<String>,
@@ -28,11 +37,19 @@ pub fn inspect_path(path: &Path) -> Result<PathInspection> {
         path.to_path_buf()
     };
 
-    let meta = std::fs::metadata(path).ok();
+    use std::os::unix::fs::MetadataExt;
+    // Describe the path itself, not a symlink's target.
+    let meta = std::fs::symlink_metadata(path).ok();
     let exists = meta.is_some();
+    let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
     let is_file = meta.as_ref().map(|m| m.is_file()).unwrap_or(false);
     let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
     let size_bytes = meta.as_ref().filter(|m| m.is_file()).map(|m| m.len());
+    let hard_links = meta.as_ref().filter(|m| m.is_file()).map(|m| m.nlink());
+    let sparse = meta
+        .as_ref()
+        .filter(|m| m.is_file())
+        .map(|m| m.blocks().saturating_mul(512) < m.len());
 
     let mount = findmnt(&canon).or_else(|| findmnt(path));
     let filesystem_type = mount.as_ref().map(|m| m.fstype.clone());
@@ -69,6 +86,9 @@ pub fn inspect_path(path: &Path) -> Result<PathInspection> {
         exists,
         is_file,
         is_dir,
+        is_symlink,
+        hard_links,
+        sparse,
         size_bytes,
         filesystem_type,
         mount_point,

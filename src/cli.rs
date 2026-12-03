@@ -50,6 +50,12 @@ pub enum Commands {
         /// Overwrite passes (default from config or 3)
         #[arg(long, short = 'n')]
         passes: Option<u32>,
+        /// Skip the interactive confirmation (required when not on a terminal)
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Also overwrite a file that has other hard links (destroys their content too)
+        #[arg(long)]
+        allow_hardlinked: bool,
     },
     /// Optional free-space wipe (careful; often ineffective on SSD)
     WipeFreeSpace {
