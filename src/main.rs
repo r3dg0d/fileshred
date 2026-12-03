@@ -52,13 +52,19 @@ fn real_main() -> anyhow::Result<i32> {
             force,
             unlink_only,
             passes,
+            yes,
+            allow_hardlinked,
         } => commands::delete::run(
             &cli,
             path.clone(),
-            *i_understand,
-            *force,
-            *unlink_only,
-            *passes,
+            commands::delete::Flags {
+                i_understand: *i_understand,
+                force: *force,
+                unlink_only: *unlink_only,
+                passes: *passes,
+                yes: *yes,
+                allow_hardlinked: *allow_hardlinked,
+            },
         ),
         Commands::WipeFreeSpace {
             path,
