@@ -25,9 +25,3 @@ pub fn warn(opts: OutputOpts, msg: &str) {
         eprintln!("WARNING: {msg}");
     }
 }
-
-pub fn human_verbose(opts: OutputOpts, msg: &str) {
-    if opts.verbose && !opts.quiet && !opts.json {
-        eprintln!("{msg}");
-    }
-}
