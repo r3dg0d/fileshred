@@ -1,5 +1,61 @@
 # Changelog
 
+## [Unreleased] — 0.2.0
+
+### Added
+- Batch deletion queue: `delete` takes several paths, previews all of them
+  (size, filesystem, storage class, plan, limitations), asks **once**, then
+  reports per-file outcomes and an operation summary.
+- `delete --preview-json` (changes nothing) and `--confirm-token` so a GUI can
+  show its own confirmation and proceed only if nothing changed since the
+  preview; `--progress-jsonl` progress events on stderr.
+- `inspect --json` emits `privsec.report/v1` with stable finding ids
+  (`storage.medium`, `storage.encryption`, `storage.discard`,
+  `storage.journal`, `storage.snapshots`, `storage.cow`, `storage.network`,
+  `storage.mount_boundary`, `storage.overwrite_assessment`, …).
+- Storage capability inspection from `/proc/self/mountinfo` and sysfs:
+  block stack (partition, dm-crypt/LUKS, LVM, md RAID, loop, disks),
+  rotational/transport, discard support and mount option, ext3/4 `data=`
+  mode, snapshot directories, fscrypt/stacked encryption, network, tmpfs,
+  overlay.
+- Filesystem-specific limitations and encryption-aware guidance per file.
+- Config `schema_version` 2: `hdd_overwrite.passes`, `hdd_overwrite.pattern`
+  (`cycle`, `random`, `zeros`, `random-then-zero`), `max_batch_files`;
+  `--pattern` flag; `fileshred config` (read-only, `--json`).
+- `contrib/`: `fileshred-preview` launcher with Nautilus, Dolphin and
+  desktop-entry hooks that only open a preview requiring a typed `yes`.
+- `docs/json.md` documenting every JSON interface for the widget.
+
+### Changed (breaking)
+- `delete --json` output is now the batch document (`kind:
+  "fileshred.delete"`, `schema_version` 3) with a `files[]` array, even for
+  one file. The schema_version 2 single-file shape is gone.
+- `inspect --json` output is now `privsec.report/v1`; the former top-level
+  inspection object is available as its `inspection` field. `inspect` of a
+  missing path exits 5 (was 0).
+- `wipe-free-space` asks for confirmation; non-interactive use needs `--yes`.
+- Config v1 files are migrated in memory; unknown keys are now refused.
+- `--passes` above 35 is rejected (usage error, exit 2).
+
+### Fixed
+- Ctrl+C during an overwrite killed the process immediately (the per-command
+  handler could never be installed), so no result was reported. Ctrl+C is now
+  cooperative while data is being modified: the current overwrite stops at
+  the next chunk, the batch starts no further file, and a full report is
+  printed (exit 130). A second Ctrl+C exits at once.
+- Ctrl+C during `wipe-free-space` left large temporary files behind; they are
+  now removed.
+- An `unlinkat` failure after a completed overwrite was reported as a refusal
+  without the overwrite status; it is now `overwritten_not_unlinked` (exit 6)
+  with `unlink_error`.
+- The mount was chosen by path text; it is now found by the file's device
+  number, so symlinked directories and nested mounts are classified by where
+  the file really is, and a path that is itself a mount point is refused.
+- `findmnt` ran without a timeout; it is now only a fallback and runs bounded
+  (5 s, output capped, killed and reaped).
+- A file replaced between preview and execution (even with a reused inode
+  number) is refused (device, inode and ctime re-checked).
+
 ## Unreleased
 
 ### Fixed
