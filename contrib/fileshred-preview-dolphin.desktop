@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/octet-stream;
+Actions=fileshredPreview
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+
+[Desktop Action fileshredPreview]
+Name=fileshred: preview and confirm delete…
+Icon=edit-delete
+Exec=fileshred-preview %F

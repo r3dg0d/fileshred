@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# fileshred-preview — file-manager integration for fileshred.
+#
+# Opens a terminal that shows fileshred's preview of the selected files
+# (storage class, size, plan and limitations for each) and then asks for a
+# typed "yes". Nothing is deleted on click: fileshred's own confirmation is
+# always required. This script never passes --yes or --force.
+#
+# --i-understand is passed so that files on SSD/CoW/unknown storage are
+# offered for plain unlinking (no overwrite) instead of being refused; the
+# preview says so explicitly before you confirm.
+#
+# Install: copy to ~/.local/bin/fileshred-preview (chmod +x), then see
+# contrib/README.md for Nautilus, Dolphin and desktop-entry hooks.
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+    echo "fileshred-preview: no files selected" >&2
+    exit 2
+fi
+
+FILESHRED="${FILESHRED:-fileshred}"
+
+# The command run inside the terminal. Paths are passed as arguments, never
+# interpolated into a shell string.
+inner='"$0" delete --i-understand -- "$@"; status=$?; echo; echo "fileshred exited with status $status"; read -r -p "Press Enter to close " _'
+
+if [ -t 0 ] && [ -t 1 ]; then
+    exec bash -c "$inner" "$FILESHRED" "$@"
+fi
+
+for term in kgx gnome-terminal konsole xfce4-terminal x-terminal-emulator xterm; do
+    if command -v "$term" >/dev/null 2>&1; then
+        case "$term" in
+            kgx|gnome-terminal) exec "$term" -- bash -c "$inner" "$FILESHRED" "$@" ;;
+            xfce4-terminal) exec "$term" -x bash -c "$inner" "$FILESHRED" "$@" ;;
+            *) exec "$term" -e bash -c "$inner" "$FILESHRED" "$@" ;;
+        esac
+    fi
+done
+
+echo "fileshred-preview: no terminal emulator found" >&2
+exit 2
