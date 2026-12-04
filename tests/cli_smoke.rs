@@ -26,8 +26,11 @@ fn inspect_json() {
         .unwrap();
     assert!(o.status.success());
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert!(v.get("storage_class").is_some());
-    assert!(v.get("advice").is_some());
+    assert_eq!(v["schema"], "privsec.report/v1");
+    assert_eq!(v["tool"], "fileshred");
+    assert!(v["findings"].as_array().unwrap().len() >= 3);
+    assert!(v["inspection"].get("storage_class").is_some());
+    assert!(v["inspection"].get("advice").is_some());
 }
 
 #[test]
@@ -124,8 +127,9 @@ fn forced_overwrite_reports_status_separately() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["result"]["overwrite"]["status"], "completed");
-    assert_eq!(v["result"]["unlinked"], true);
+    assert_eq!(v["files"][0]["result"]["overwrite"]["status"], "completed");
+    assert_eq!(v["files"][0]["result"]["unlinked"], true);
+    assert_eq!(v["files"][0]["outcome"], "overwritten_and_unlinked");
     assert_eq!(v["guaranteed_physical_erasure"], false);
     assert!(!f.exists());
 }
