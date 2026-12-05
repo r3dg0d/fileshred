@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=fileshred: preview and confirm delete
+Comment=Show storage limitations for the selected files and ask before deleting them
+Exec=fileshred-preview %F
+Terminal=false
+NoDisplay=true
+MimeType=application/octet-stream;
+Categories=Utility;

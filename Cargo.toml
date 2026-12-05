@@ -1,6 +1,6 @@
 [package]
 name = "fileshred"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["r3dg0d"]
 license = "MIT"
@@ -26,7 +26,6 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ctrlc = "3"
-chrono = { version = "0.4", features = ["serde", "clock"] }
 libc = "0.2"
 
 [dev-dependencies]

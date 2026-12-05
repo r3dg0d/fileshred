@@ -1,3 +1,4 @@
+mod cancel;
 mod cli;
 mod commands;
 mod config;
@@ -5,6 +6,8 @@ mod exit_codes;
 mod explain_text;
 mod fs;
 mod output;
+mod proc;
+mod report;
 mod wipe;
 
 use clap::{CommandFactory, Parser};
@@ -38,39 +41,46 @@ fn real_main() -> anyhow::Result<i32> {
         .with_writer(std::io::stderr)
         .init();
 
-    ctrlc::set_handler(|| {
-        eprintln!("\ninterrupted");
-        std::process::exit(exit_codes::INTERRUPTED);
-    })?;
+    cancel::install()?;
 
     match &cli.command {
         Commands::Inspect { path } => commands::inspect::run(&cli, path.clone()),
         Commands::Explain => commands::explain::run(&cli),
         Commands::Delete {
-            path,
+            paths,
             i_understand,
             force,
             unlink_only,
             passes,
+            pattern,
             yes,
             allow_hardlinked,
+            preview_json,
+            confirm_token,
+            progress_jsonl,
         } => commands::delete::run(
             &cli,
-            path.clone(),
+            paths.clone(),
             commands::delete::Flags {
                 i_understand: *i_understand,
                 force: *force,
                 unlink_only: *unlink_only,
                 passes: *passes,
+                pattern: pattern.map(Into::into),
                 yes: *yes,
                 allow_hardlinked: *allow_hardlinked,
+                preview_json: *preview_json,
+                confirm_token: confirm_token.clone(),
+                progress_jsonl: *progress_jsonl,
             },
         ),
         Commands::WipeFreeSpace {
             path,
             i_understand,
             force,
-        } => commands::wipe_free::run(&cli, path.clone(), *i_understand, *force),
+            yes,
+        } => commands::wipe_free::run(&cli, path.clone(), *i_understand, *force, *yes),
+        Commands::Config => commands::config_cmd::run(&cli),
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             let name = cmd.get_name().to_string();

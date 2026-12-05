@@ -39,7 +39,7 @@ Secure overwrite of a path is largely meaningless; destroy keys / datasets inste
 ## What fileshred will and will not claim
 
 - On **HDD + non-CoW** media it may perform best-effort multi-pass overwrite
-  (via `shred` or built-in) then unlink — still **not** a mathematical guarantee.
+  (built-in, through a verified file descriptor) then unlink — still **not** a mathematical guarantee.
 - On **SSD / CoW / network / unknown** it **refuses** a guaranteed wipe unless you
   pass `--i-understand` / `--force`, and will still only unlink or best-effort
   overwrite while printing loud warnings.

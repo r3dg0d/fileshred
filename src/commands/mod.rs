@@ -1,3 +1,4 @@
+pub mod config_cmd;
 pub mod delete;
 pub mod explain;
 pub mod inspect;

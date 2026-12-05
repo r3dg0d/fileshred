@@ -41,7 +41,55 @@ pub enum OverwriteStatus {
 pub struct WipeResult {
     pub overwrite: OverwriteStatus,
     pub unlinked: bool,
+    /// Why the name could not be removed after a completed overwrite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlink_error: Option<String>,
     pub notes: Vec<String>,
+}
+
+/// What each overwrite pass writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pattern {
+    /// Random, 0xFF, zeros, repeating (three passes end on zeros).
+    #[default]
+    Cycle,
+    /// Random data on every pass.
+    Random,
+    /// Zeros on every pass.
+    Zeros,
+    /// Random data, final pass zeros.
+    RandomThenZero,
+}
+
+enum Fill {
+    Random,
+    Byte(u8),
+}
+
+impl Pattern {
+    fn fill(self, pass: u32, passes: u32) -> Fill {
+        match self {
+            Pattern::Cycle => match pass % 3 {
+                0 => Fill::Random,
+                1 => Fill::Byte(0xFF),
+                _ => Fill::Byte(0),
+            },
+            Pattern::Random => Fill::Random,
+            Pattern::Zeros => Fill::Byte(0),
+            Pattern::RandomThenZero if pass + 1 == passes => Fill::Byte(0),
+            Pattern::RandomThenZero => Fill::Random,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pattern::Cycle => "cycle",
+            Pattern::Random => "random",
+            Pattern::Zeros => "zeros",
+            Pattern::RandomThenZero => "random-then-zero",
+        }
+    }
 }
 
 /// Facts about the target captured from the opened descriptor.
@@ -206,6 +254,12 @@ impl Target {
 
 pub struct Options<'a> {
     pub passes: u32,
+    pub pattern: Pattern,
+    /// Device/inode recorded at preview time; the operation stops if the
+    /// name now refers to something else.
+    pub expect: Option<(u64, u64)>,
+    /// Called after each completed pass with the number of passes done.
+    pub on_pass: Option<&'a dyn Fn(u32)>,
     pub dry_run: bool,
     pub cancel: &'a AtomicBool,
     /// Allow overwriting a file that has other hard links (their content is destroyed too).
@@ -221,6 +275,15 @@ fn write_passes(f: &mut File, size: u64, opts: &Options<'_>) -> OverwriteStatus 
             }
         }
     };
+    write_passes_with(f, size, opts, &mut urandom)
+}
+
+fn write_passes_with(
+    f: &mut File,
+    size: u64,
+    opts: &Options<'_>,
+    urandom: &mut dyn Read,
+) -> OverwriteStatus {
     let mut buf = vec![0u8; 1 << 20];
     for pass in 0..opts.passes {
         let fail = |reason: String| {
@@ -236,8 +299,7 @@ fn write_passes(f: &mut File, size: u64, opts: &Options<'_>) -> OverwriteStatus 
         if let Err(e) = f.seek(SeekFrom::Start(0)) {
             return fail(format!("seek: {e}"));
         }
-        // Random, then 0xFF, then zeros; three passes end on zeros.
-        let pattern = pass % 3;
+        let fill = opts.pattern.fill(pass, opts.passes);
         let mut remaining = size;
         while remaining > 0 {
             if opts.cancel.load(Ordering::SeqCst) {
@@ -248,14 +310,13 @@ fn write_passes(f: &mut File, size: u64, opts: &Options<'_>) -> OverwriteStatus 
                 };
             }
             let n = remaining.min(buf.len() as u64) as usize;
-            match pattern {
-                0 => {
+            match fill {
+                Fill::Random => {
                     if let Err(e) = urandom.read_exact(&mut buf[..n]) {
                         return fail(format!("read /dev/urandom: {e}"));
                     }
                 }
-                1 => buf[..n].fill(0xFF),
-                _ => buf[..n].fill(0x00),
+                Fill::Byte(b) => buf[..n].fill(b),
             }
             if let Err(e) = f.write_all(&buf[..n]) {
                 return fail(format!(
@@ -267,6 +328,9 @@ fn write_passes(f: &mut File, size: u64, opts: &Options<'_>) -> OverwriteStatus 
         }
         if let Err(e) = f.sync_all() {
             return fail(format!("fsync: {e}"));
+        }
+        if let Some(cb) = opts.on_pass {
+            cb(pass + 1);
         }
     }
     OverwriteStatus::Completed {
@@ -282,6 +346,7 @@ pub fn overwrite_and_unlink(path: &Path, opts: &Options<'_>) -> Result<WipeResul
         bail!("--passes must be at least 1");
     }
     let t = Target::open(path)?;
+    check_expected(path, opts.expect, t.ident.dev, t.ident.ino)?;
     let mut notes = Vec::new();
     if t.ident.nlink > 1 && !opts.allow_hardlinked {
         bail!(
@@ -306,6 +371,7 @@ pub fn overwrite_and_unlink(path: &Path, opts: &Options<'_>) -> Result<WipeResul
                 ),
             },
             unlinked: false,
+            unlink_error: None,
             notes,
         });
     }
@@ -315,9 +381,19 @@ pub fn overwrite_and_unlink(path: &Path, opts: &Options<'_>) -> Result<WipeResul
             reason: format!("{e:#}"),
         },
     };
+    let mut unlink_error = None;
     let unlinked = if matches!(status, OverwriteStatus::Completed { .. }) {
-        t.unlink()?;
-        true
+        match t.unlink() {
+            Ok(()) => true,
+            Err(e) => {
+                unlink_error = Some(format!("{e:#}"));
+                notes.push(
+                    "the overwrite completed but the name could not be removed; the file now holds overwritten data"
+                        .into(),
+                );
+                false
+            }
+        }
     } else {
         notes.push("not unlinked because the overwrite did not complete".into());
         false
@@ -325,13 +401,37 @@ pub fn overwrite_and_unlink(path: &Path, opts: &Options<'_>) -> Result<WipeResul
     Ok(WipeResult {
         overwrite: status,
         unlinked,
+        unlink_error,
         notes,
     })
 }
 
+fn check_expected(path: &Path, expect: Option<(u64, u64)>, dev: u64, ino: u64) -> Result<()> {
+    if let Some((d, i)) = expect {
+        if (d, i) != (dev, ino) {
+            bail!(
+                "{} changed since the preview (it is now a different file); not touching it",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Remove one directory entry. Symlinks are removed themselves (never
 /// followed); directories are refused.
+#[cfg(test)]
 pub fn unlink_only(path: &Path, dry_run: bool) -> Result<WipeResult> {
+    unlink_only_checked(path, dry_run, None)
+}
+
+/// Like [`unlink_only`], but stops if the entry is no longer the
+/// device/inode recorded at preview time.
+pub fn unlink_only_checked(
+    path: &Path,
+    dry_run: bool,
+    expect: Option<(u64, u64)>,
+) -> Result<WipeResult> {
     let name = path
         .file_name()
         .with_context(|| format!("{} does not name a file", path.display()))?;
@@ -363,6 +463,7 @@ pub fn unlink_only(path: &Path, dry_run: bool) -> Result<WipeResult> {
     {
         return Err(errno()).with_context(|| format!("stat {}", path.display()));
     }
+    check_expected(path, expect, st.st_dev, st.st_ino)?;
     let kind = st.st_mode & libc::S_IFMT;
     if kind == libc::S_IFDIR {
         bail!(
@@ -381,6 +482,7 @@ pub fn unlink_only(path: &Path, dry_run: bool) -> Result<WipeResult> {
                 reason: "unlink-only".into(),
             },
             unlinked: false,
+            unlink_error: None,
             notes: vec![format!("dry-run: would unlink {what} {}", path.display())],
         });
     }
@@ -405,6 +507,7 @@ pub fn unlink_only(path: &Path, dry_run: bool) -> Result<WipeResult> {
             reason: "unlink-only".into(),
         },
         unlinked: true,
+        unlink_error: None,
         notes,
     })
 }
@@ -418,6 +521,9 @@ mod tests {
     fn opts(c: &AtomicBool) -> Options<'_> {
         Options {
             passes: 3,
+            pattern: Pattern::Cycle,
+            expect: None,
+            on_pass: None,
             dry_run: false,
             cancel: c,
             allow_hardlinked: false,
@@ -574,5 +680,170 @@ mod tests {
         symlink(&target, &link).unwrap();
         unlink_only(&link, false).unwrap();
         assert!(fs::symlink_metadata(&link).is_err() && target.exists());
+    }
+
+    /// Random source that fails or requests cancellation after `n` reads.
+    struct Scripted<'a> {
+        reads: u32,
+        fail_at: Option<u32>,
+        cancel_at: Option<(u32, &'a AtomicBool)>,
+    }
+
+    impl Read for Scripted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            if self.fail_at == Some(self.reads) {
+                return Err(std::io::Error::other("entropy source failed"));
+            }
+            if let Some((n, c)) = self.cancel_at {
+                if self.reads == n {
+                    c.store(true, Ordering::SeqCst);
+                }
+            }
+            buf.fill(0xAB);
+            Ok(buf.len())
+        }
+    }
+
+    fn scratch(size: usize) -> (tempfile::TempDir, File) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f");
+        fs::write(&p, vec![1u8; size]).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        (d, f)
+    }
+
+    #[test]
+    fn random_source_failure_on_first_pass_is_failed() {
+        let (_d, mut f) = scratch(4096);
+        let c = AtomicBool::new(false);
+        let mut o = opts(&c);
+        o.pattern = Pattern::Random;
+        let mut rng = Scripted {
+            reads: 0,
+            fail_at: Some(1),
+            cancel_at: None,
+        };
+        let st = write_passes_with(&mut f, 4096, &o, &mut rng);
+        assert!(
+            matches!(st, OverwriteStatus::Failed { ref reason } if reason.contains("urandom")),
+            "{st:?}"
+        );
+    }
+
+    #[test]
+    fn failure_on_later_pass_is_incomplete_with_count() {
+        let size = (1 << 20) + 10; // two reads per pass
+        let (_d, mut f) = scratch(size);
+        let c = AtomicBool::new(false);
+        let mut o = opts(&c);
+        o.pattern = Pattern::Random;
+        let mut rng = Scripted {
+            reads: 0,
+            fail_at: Some(3),
+            cancel_at: None,
+        };
+        let st = write_passes_with(&mut f, size as u64, &o, &mut rng);
+        assert!(
+            matches!(
+                st,
+                OverwriteStatus::Incomplete {
+                    passes_completed: 1,
+                    ..
+                }
+            ),
+            "{st:?}"
+        );
+    }
+
+    #[test]
+    fn cancel_mid_pass_reports_completed_passes() {
+        let size = (1 << 20) + 10;
+        let (_d, mut f) = scratch(size);
+        let c = AtomicBool::new(false);
+        let mut o = opts(&c);
+        o.pattern = Pattern::Random;
+        let done = std::cell::Cell::new(0);
+        let cb = |n: u32| done.set(n);
+        o.on_pass = Some(&cb);
+        let mut rng = Scripted {
+            reads: 0,
+            fail_at: None,
+            cancel_at: Some((3, &c)),
+        };
+        let st = write_passes_with(&mut f, size as u64, &o, &mut rng);
+        assert!(
+            matches!(st, OverwriteStatus::Incomplete { passes_completed: 1, ref reason } if reason.contains("cancelled")),
+            "{st:?}"
+        );
+        assert_eq!(done.get(), 1, "progress callback saw one completed pass");
+    }
+
+    #[test]
+    fn patterns_write_expected_final_bytes() {
+        for (pat, passes, last) in [
+            (Pattern::Zeros, 1, Some(0u8)),
+            (Pattern::RandomThenZero, 2, Some(0)),
+            (Pattern::Cycle, 2, Some(0xFF)),
+            (Pattern::Random, 1, None),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("f");
+            fs::write(&p, vec![7u8; 8192]).unwrap();
+            let mut keep = File::open(&p).unwrap();
+            let c = AtomicBool::new(false);
+            let mut o = opts(&c);
+            o.passes = passes;
+            o.pattern = pat;
+            let r = overwrite_and_unlink(&p, &o).unwrap();
+            assert!(r.unlinked, "{pat:?}");
+            let mut after = Vec::new();
+            keep.read_to_end(&mut after).unwrap();
+            match last {
+                Some(b) => assert!(after.iter().all(|&x| x == b), "{pat:?}"),
+                None => assert!(after.iter().any(|&x| x != 7), "{pat:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn unlink_failure_after_overwrite_is_reported_not_raised() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("locked");
+        fs::create_dir(&sub).unwrap();
+        let f = sub.join("f");
+        fs::write(&f, vec![9u8; 4096]).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o500)).unwrap();
+        let c = AtomicBool::new(false);
+        let r = overwrite_and_unlink(&f, &opts(&c));
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        let r = r.unwrap();
+        assert!(matches!(r.overwrite, OverwriteStatus::Completed { .. }));
+        assert!(!r.unlinked);
+        assert!(r.unlink_error.is_some());
+        assert!(f.exists());
+        assert!(fs::read(&f).unwrap().iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn expected_identity_mismatch_stops_before_any_change() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("f");
+        fs::write(&f, b"original").unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(&f).unwrap();
+        let c = AtomicBool::new(false);
+        let mut o = opts(&c);
+        o.expect = Some((m.dev(), m.ino() + 1));
+        let e = overwrite_and_unlink(&f, &o).unwrap_err();
+        assert!(e.to_string().contains("changed since the preview"));
+        assert!(unlink_only_checked(&f, false, Some((m.dev(), m.ino() + 1))).is_err());
+        assert_eq!(fs::read(&f).unwrap(), b"original");
+        o.expect = Some((m.dev(), m.ino()));
+        assert!(overwrite_and_unlink(&f, &o).unwrap().unlinked);
     }
 }
