@@ -2,6 +2,10 @@
 
 ## [Unreleased] — 0.2.0
 
+### Security
+- Update serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and serde to 1.0.230. Lockfile-only change.
+
 ### Added
 - Batch deletion queue: `delete` takes several paths, previews all of them
   (size, filesystem, storage class, plan, limitations), asks **once**, then
