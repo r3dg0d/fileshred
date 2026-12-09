@@ -42,6 +42,7 @@
 - `--passes` above 35 is rejected (usage error, exit 2).
 
 ### Fixed
+- Fix the build on aarch64 Linux: `st_nlink` is `u32` there; it is now widened portably. CI tests on ARM64 as well.
 - Ctrl+C during an overwrite killed the process immediately (the per-command
   handler could never be installed), so no result was reported. Ctrl+C is now
   cooperative while data is being modified: the current overwrite stops at
