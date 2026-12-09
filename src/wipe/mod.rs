@@ -135,12 +135,14 @@ fn fstat(fd: i32) -> Result<libc::stat> {
     Ok(st)
 }
 
+// `st_nlink` is u64 on x86-64 but u32 on aarch64; widen portably.
+#[allow(clippy::useless_conversion)]
 fn ident_of(st: &libc::stat) -> Identity {
     Identity {
         dev: st.st_dev,
         ino: st.st_ino,
         size: st.st_size as u64,
-        nlink: st.st_nlink,
+        nlink: u64::from(st.st_nlink),
         allocated_bytes: (st.st_blocks as u64).saturating_mul(512),
     }
 }

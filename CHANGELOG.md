@@ -62,6 +62,7 @@
 
 ## Unreleased
 
+- Fix the build on aarch64 Linux: `st_nlink` is `u32` there; it is now widened portably. CI tests on ARM64 as well.
 ### Fixed
 - Overwrite never follows a symlink: it used to overwrite the link's *target* and
   then unlink only the link, destroying a file the user did not name. A symlink is
