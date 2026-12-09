@@ -1,12 +1,26 @@
 # Changelog
 
-## [Unreleased] — 0.2.0
+## [0.2.0] - 2026-12-09
 
 ### Security
+
 - Update serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
   RUSTSEC-2026-0659) and serde to 1.0.230. Lockfile-only change.
 
+### Changed (breaking)
+
+- `delete --json` output is now the batch document (`kind:
+  "fileshred.delete"`, `schema_version` 3) with a `files[]` array, even for
+  one file. The schema_version 2 single-file shape is gone.
+- `inspect --json` output is now `privsec.report/v1`; the former top-level
+  inspection object is available as its `inspection` field. `inspect` of a
+  missing path exits 5 (was 0).
+- `wipe-free-space` asks for confirmation; non-interactive use needs `--yes`.
+- Config v1 files are migrated in memory; unknown keys are now refused.
+- `--passes` above 35 is rejected (usage error, exit 2).
+
 ### Added
+
 - Batch deletion queue: `delete` takes several paths, previews all of them
   (size, filesystem, storage class, plan, limitations), asks **once**, then
   reports per-file outcomes and an operation summary.
@@ -30,18 +44,19 @@
   desktop-entry hooks that only open a preview requiring a typed `yes`.
 - `docs/json.md` documenting every JSON interface for the widget.
 
-### Changed (breaking)
-- `delete --json` output is now the batch document (`kind:
-  "fileshred.delete"`, `schema_version` 3) with a `files[]` array, even for
-  one file. The schema_version 2 single-file shape is gone.
-- `inspect --json` output is now `privsec.report/v1`; the former top-level
-  inspection object is available as its `inspection` field. `inspect` of a
-  missing path exits 5 (was 0).
-- `wipe-free-space` asks for confirmation; non-interactive use needs `--yes`.
-- Config v1 files are migrated in memory; unknown keys are now refused.
-- `--passes` above 35 is rejected (usage error, exit 2).
+- Interactive confirmation for `delete`; `--yes` for non-interactive use.
+- `--allow-hardlinked`.
+- `inspect` reports hard-link count, sparseness and whether the path is a symlink.
+- Exit code 6 (overwrite failed or incomplete).
+- JSON output `schema_version: 2` with `plan` and structured `overwrite` status.
+
+### Changed
+
+- `delete` without a terminal now requires `--yes`.
+- `prefer_shred` config key is ignored.
 
 ### Fixed
+
 - Fix the build on aarch64 Linux: `st_nlink` is `u32` there; it is now widened portably. CI tests on ARM64 as well.
 - Ctrl+C during an overwrite killed the process immediately (the per-command
   handler could never be installed), so no result was reported. Ctrl+C is now
@@ -61,9 +76,6 @@
 - A file replaced between preview and execution (even with a reused inode
   number) is refused (device, inode and ctime re-checked).
 
-## Unreleased
-
-### Fixed
 - Overwrite never follows a symlink: it used to overwrite the link's *target* and
   then unlink only the link, destroying a file the user did not name. A symlink is
   now refused for overwrite (`--unlink-only` still removes just the link).
@@ -72,12 +84,6 @@
   "weak fallback" generator is removed.
 - `--passes 0` is rejected instead of reporting a successful overwrite that wrote nothing.
 
-### Tests
-- Overwrite contents/length, symlink refusal, zero passes, and link-only unlink.
-
-## [Unreleased]
-
-### Fixed
 - Time-of-check/time-of-use race: overwrite reopened the file by path after
   the symlink check, so a swapped path could redirect the overwrite to another
   file. All operations now go through a directory fd + `O_NOFOLLOW` file fd with
@@ -92,16 +98,9 @@
   passes completed.
 - `inspect` described a symlink's target rather than the link.
 
-### Added
-- Interactive confirmation for `delete`; `--yes` for non-interactive use.
-- `--allow-hardlinked`.
-- `inspect` reports hard-link count, sparseness and whether the path is a symlink.
-- Exit code 6 (overwrite failed or incomplete).
-- JSON output `schema_version: 2` with `plan` and structured `overwrite` status.
+### Tests
 
-### Changed
-- `delete` without a terminal now requires `--yes`.
-- `prefer_shred` config key is ignored.
+- Overwrite contents/length, symlink refusal, zero passes, and link-only unlink.
 
 ## [0.1.0] - 2026-09-21
 
